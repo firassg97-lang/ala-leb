@@ -799,13 +799,30 @@ class RatingStars extends StatelessWidget {
 final String _nativeAdUnitId = AdsService.nativeAdUnitId;
 
 class NativeAdCard extends StatefulWidget {
-  const NativeAdCard({super.key});
+  // إذا كانت true يبقى الإعلان حيًا أثناء التمرير (لا يُتلف عند خروجه من الشاشة).
+  // نمرّرها true للإعلان ما قبل الأخير فقط في القائمة، لتخفيف الذاكرة.
+  final bool keepAlive;
+
+  const NativeAdCard({super.key, this.keepAlive = false});
 
   @override
   State<NativeAdCard> createState() => _NativeAdCardState();
 }
 
-class _NativeAdCardState extends State<NativeAdCard> {
+// AutomaticKeepAliveClientMixin يُبقي الإعلان حيًا أثناء التمرير عندما
+// تكون keepAlive = true، فلا يُتلف عند خروج الكارد من الشاشة ولا يُعاد تحميله.
+class _NativeAdCardState extends State<NativeAdCard>
+    with AutomaticKeepAliveClientMixin {
+  @override
+  bool get wantKeepAlive => widget.keepAlive;
+
+  @override
+  void didUpdateWidget(covariant NativeAdCard oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    // عند تغيّر القيمة (مثلًا انتقل "ما قبل الأخير" إلى إعلان آخر) نُعلم Flutter.
+    if (oldWidget.keepAlive != widget.keepAlive) updateKeepAlive();
+  }
+
   NativeAd? _nativeAd;
   bool _isLoaded = false;
 
@@ -836,10 +853,12 @@ class _NativeAdCardState extends State<NativeAdCard> {
 
   @override
   Widget build(BuildContext context) {
+    // مطلوب مع AutomaticKeepAliveClientMixin
+    super.build(context);
     final isDark = Theme.of(context).brightness == Brightness.dark;
-    // ← AspectRatio يضمن أن خانة الإعلان لها نفس حجم كارد المنتج دائماً،
-    //   سواء تحمّل الإعلان أو فشل. هذا يمنع انهيار الصف لارتفاع صفر،
-    //   وهو سبب اختفاء المنتجات التي تأتي بعد الإعلان.
+    // AspectRatio يضمن أن خانة الإعلان لها نفس حجم كارد المنتج دائماً،
+    // سواء تحمّل الإعلان أو فشل. هذا يمنع انهيار الصف لارتفاع صفر،
+    // وهو سبب اختفاء المنتجات التي تأتي بعد الإعلان.
     return AspectRatio(
       aspectRatio: 1 / 1.6, // نفس نسبة كارد المنتج في القائمة
       child: Container(
@@ -896,9 +915,19 @@ class ProductCard extends StatelessWidget {
         aspectRatio: 1 / 1.2,
         child: Stack(fit: StackFit.expand, children: [
           product.mainImage.isNotEmpty
-              ? CachedNetworkImage(imageUrl: product.mainImage, fit: BoxFit.cover,
-              placeholder: (_, __) => const ShimmerBox(width: double.infinity, height: double.infinity, borderRadius: 0),
-              errorWidget: (_, __, ___) => Container(color: primaryBlue.withOpacity(0.1), child: const Icon(Icons.image_not_supported, color: primaryBlue, size: 40)))
+          // memCacheWidth: فكّ ترميز الصورة في الذاكرة بحجم يناسب البطاقة
+          // (عرض البطاقة × كثافة الشاشة × 1.3 هامش حدّة). لا يغيّر الملف
+          // المخزَّن ولا أبعاد البطاقة، ولا يكبّر الصور الأصغر من الناتج.
+              ? LayoutBuilder(builder: (context, constraints) {
+            final w = constraints.maxWidth;
+            final dpr = MediaQuery.of(context).devicePixelRatio;
+            final int? cacheW =
+            (w.isFinite && w > 0) ? (w * dpr * 1.3).round() : null;
+            return CachedNetworkImage(imageUrl: product.mainImage, fit: BoxFit.cover,
+                memCacheWidth: cacheW,
+                placeholder: (_, __) => const ShimmerBox(width: double.infinity, height: double.infinity, borderRadius: 0),
+                errorWidget: (_, __, ___) => Container(color: primaryBlue.withOpacity(0.1), child: const Icon(Icons.image_not_supported, color: primaryBlue, size: 40)));
+          })
               : Container(color: primaryBlue.withOpacity(0.1), child: const Icon(Icons.image, color: primaryBlue, size: 40)),
           Positioned(top: 8, left: 8, child: _buildBadge(product.isRental ? context.tr('rental_badge') : context.tr('sale_badge'), product.isRental ? primaryPink : primaryBlue)),
           if (product.isOriginal) Positioned(top: 8, right: 8, child: _buildBadge(context.tr('original_badge'), Colors.amber.shade700)),
@@ -1135,7 +1164,7 @@ class _HomeScreenState extends State<HomeScreen> with AutomaticKeepAliveClientMi
     var query = supabase
         .from('products')
         .select(
-            'id, user_id, product_type, category_main, category_sub, category_item, title, condition, is_original, price, main_image_url, published_at, $_ownerSelect')
+        'id, user_id, product_type, category_main, category_sub, category_item, title, condition, is_original, price, main_image_url, published_at, $_ownerSelect')
         .eq('is_active', true)
         .eq('nsfw_status', 'approved')
         .eq('product_type', _filter.productType);
@@ -1334,6 +1363,13 @@ class _HomeScreenState extends State<HomeScreen> with AutomaticKeepAliveClientMi
       items.add(all[i]);
       if ((i + 1) % 5 == 0) items.add('ad');
     }
+    // إعلان النهاية: عند انتهاء كل المنتجات (لا صفحات أخرى ولا تحميل جارٍ)،
+    // إذا كان آخر عنصر منتجًا عاديًا نضيف إعلانًا بعده. وإن كان آخر عنصر
+    // إعلانًا أصلًا فلا نضيف شيئًا.
+    final reachedEnd = _initialLoaded && !_isLoading && !_hasMoreOlder;
+    if (reachedEnd && items.isNotEmpty && items.last != 'ad') {
+      items.add('ad');
+    }
     return items;
   }
 
@@ -1342,6 +1378,15 @@ class _HomeScreenState extends State<HomeScreen> with AutomaticKeepAliveClientMi
     super.build(context);
     final feedItems = _buildFeedItems();
     final bgColor = Theme.of(context).scaffoldBackgroundColor;
+
+    // الإعلان الوحيد الذي يبقى حيًا: ما قبل الأخير بين كل الإعلانات في القائمة.
+    // إذا وُجد إعلان واحد أو لا شيء فلا يبقى أي إعلان حيًا.
+    final adIndices = <int>[
+      for (int i = 0; i < feedItems.length; i++)
+        if (feedItems[i] == 'ad') i,
+    ];
+    final keepAliveAdIndex =
+    adIndices.length >= 2 ? adIndices[adIndices.length - 2] : -1;
 
     return Scaffold(
       body: SafeArea(
@@ -1394,7 +1439,25 @@ class _HomeScreenState extends State<HomeScreen> with AutomaticKeepAliveClientMi
                             : const SizedBox(height: 80);
                       }
                       final item = feedItems[index];
-                      if (item == 'ad') return const SizedBox.shrink();
+                      if (item == 'ad') {
+                        // إعلان في موضع زوجي (يحدث فقط لإعلان النهاية عندما
+                        // يكون آخر منتج في الجهة اليمنى): نعرضه في نصف الصف
+                        // بنفس حجم باقي الإعلانات.
+                        if (index % 2 == 0) {
+                          return Padding(
+                            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                            child: Row(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Expanded(child: NativeAdCard(keepAlive: index == keepAliveAdIndex)),
+                                const SizedBox(width: 8),
+                                const Expanded(child: SizedBox()),
+                              ],
+                            ),
+                          );
+                        }
+                        return const SizedBox.shrink();
+                      }
                       final product = item as ProductModel;
                       final isFirstInPair = index % 2 == 0;
                       final nextItem = index + 1 < feedItems.length ? feedItems[index + 1] : null;
@@ -1407,7 +1470,7 @@ class _HomeScreenState extends State<HomeScreen> with AutomaticKeepAliveClientMi
                                 Expanded(child: ProductCard(product: product, index: index)),
                                 const SizedBox(width: 8),
                                 if (nextItem is ProductModel) Expanded(child: ProductCard(product: nextItem, index: index + 1))
-                                else if (nextItem == 'ad') const Expanded(child: NativeAdCard())
+                                else if (nextItem == 'ad') Expanded(child: NativeAdCard(keepAlive: index + 1 == keepAliveAdIndex))
                                 else const Expanded(child: SizedBox()),
                               ]),
                         );
@@ -1430,20 +1493,20 @@ class _HomeScreenState extends State<HomeScreen> with AutomaticKeepAliveClientMi
     return FittedBox(
         fit: BoxFit.scaleDown,
         child: Row(mainAxisSize: MainAxisSize.min, children: [
-      Container(
-        width: 36, height: 36,
-        decoration: BoxDecoration(borderRadius: BorderRadius.circular(10), gradient: brandGradient),
-        child: ClipRRect(
-          borderRadius: BorderRadius.circular(10),
-          child: Image.asset('assets/images/lebesty_logo.png', fit: BoxFit.cover,
-              errorBuilder: (_, __, ___) => const Center(child: Text('LB', style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 14)))),
-        ),
-      ),
-      const SizedBox(width: 10),
-      ShaderMask(
-        shaderCallback: (bounds) => brandGradient.createShader(bounds),
-        child: const Text('Lebesty', style: TextStyle(fontSize: 22, fontWeight: FontWeight.bold, color: Colors.white)),
-      ),
-    ]));
+          Container(
+            width: 36, height: 36,
+            decoration: BoxDecoration(borderRadius: BorderRadius.circular(10), gradient: brandGradient),
+            child: ClipRRect(
+              borderRadius: BorderRadius.circular(10),
+              child: Image.asset('assets/images/lebesty_logo.png', fit: BoxFit.cover,
+                  errorBuilder: (_, __, ___) => const Center(child: Text('LB', style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 14)))),
+            ),
+          ),
+          const SizedBox(width: 10),
+          ShaderMask(
+            shaderCallback: (bounds) => brandGradient.createShader(bounds),
+            child: const Text('Lebesty', style: TextStyle(fontSize: 22, fontWeight: FontWeight.bold, color: Colors.white)),
+          ),
+        ]));
   }
 }

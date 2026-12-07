@@ -6,6 +6,7 @@ import 'package:flutter_image_compress/flutter_image_compress.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:nsfw_detector_flutter/nsfw_detector_flutter.dart';
 import 'package:path_provider/path_provider.dart';
+import 'package:permission_handler/permission_handler.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:uuid/uuid.dart';
 import 'package:lebesty/data/categories.dart';
@@ -330,6 +331,10 @@ class _AddProductScreenState extends State<AddProductScreen> {
   Future<void> _pickImage({int? extraIndex}) async {
     final source = await _showImageSourcePicker();
     if (source == null) return;
+    // Android فقط: عند "الرفض النهائي" اعرض نافذة الإعدادات بدل استدعاء الكاميرا/المعرض
+    final permission =
+        source == ImageSource.camera ? Permission.camera : Permission.photos;
+    if (!await _ensureAndroidPermission(permission)) return;
     final file = await _pickAndCompress(source: source);
     if (file == null) return;
 
@@ -345,6 +350,44 @@ class _AddProductScreenState extends State<AddProductScreen> {
         _extraImagesNsfwScore[extraIndex] = score;
       }
     });
+  }
+
+  /// يتحقق (على أندرويد فقط) من حالة الإذن بشكل فعلي (fresh) عند كل ضغطة.
+  /// يُرجّع false فقط إذا كان الإذن مرفوضًا نهائيًا (permanentlyDenied) وعندها
+  /// يعرض نافذة توجّه المستخدم للإعدادات. في كل الحالات الأخرى (granted / denied)
+  /// يُرجّع true ليتابع السلوك الحالي دون تغيير. على iOS يُرجّع true دائمًا.
+  Future<bool> _ensureAndroidPermission(Permission permission) async {
+    if (!Platform.isAndroid) return true;
+    final status = await permission.status; // فحص مباشر وفعلي في كل مرة
+    if (status == PermissionStatus.permanentlyDenied) {
+      if (mounted) await _showPermissionSettingsDialog();
+      return false;
+    }
+    return true;
+  }
+
+  Future<void> _showPermissionSettingsDialog() {
+    return showDialog(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Permission requise'),
+        content: const Text(
+            "Lebesty a besoin de cette permission pour continuer. Veuillez l'activer dans les paramètres de l'application."),
+        actions: [
+          TextButton(
+            onPressed: () {
+              Navigator.pop(ctx);
+              openAppSettings();
+            },
+            child: const Text('Ouvrir les paramètres'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text('Annuler'),
+          ),
+        ],
+      ),
+    );
   }
 
   Future<ImageSource?> _showImageSourcePicker() async {

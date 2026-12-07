@@ -10,6 +10,7 @@ import 'package:go_router/go_router.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:just_audio/just_audio.dart';
 import 'package:path_provider/path_provider.dart';
+import 'package:permission_handler/permission_handler.dart';
 import 'package:record/record.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:timeago/timeago.dart' as timeago;
@@ -449,6 +450,10 @@ class _ChatScreenState extends State<ChatScreen> {
     }
     final source = await _showImageSourcePicker();
     if (source == null || !mounted) return;
+    // Android فقط: عند "الرفض النهائي" اعرض نافذة الإعدادات بدل استدعاء الكاميرا/المعرض
+    final permission =
+        source == ImageSource.camera ? Permission.camera : Permission.photos;
+    if (!await _ensureAndroidPermission(permission)) return;
     final file = await _pickAndCompress(source: source);
     if (file == null) return;
 
@@ -551,6 +556,46 @@ class _ChatScreenState extends State<ChatScreen> {
     );
   }
 
+  // ─── Permissions (Android permanentlyDenied handling) ────────────────────
+
+  /// يتحقق (على أندرويد فقط) من حالة الإذن بشكل فعلي (fresh) عند كل ضغطة.
+  /// يُرجّع false فقط إذا كان الإذن مرفوضًا نهائيًا (permanentlyDenied) وعندها
+  /// يعرض نافذة توجّه المستخدم للإعدادات. في كل الحالات الأخرى (granted / denied)
+  /// يُرجّع true ليتابع السلوك الحالي دون تغيير. على iOS يُرجّع true دائمًا.
+  Future<bool> _ensureAndroidPermission(Permission permission) async {
+    if (!Platform.isAndroid) return true;
+    final status = await permission.status; // فحص مباشر وفعلي في كل مرة
+    if (status == PermissionStatus.permanentlyDenied) {
+      if (mounted) await _showPermissionSettingsDialog();
+      return false;
+    }
+    return true;
+  }
+
+  Future<void> _showPermissionSettingsDialog() {
+    return showDialog(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Permission requise'),
+        content: const Text(
+            "Lebesty a besoin de cette permission pour continuer. Veuillez l'activer dans les paramètres de l'application."),
+        actions: [
+          TextButton(
+            onPressed: () {
+              Navigator.pop(ctx);
+              openAppSettings();
+            },
+            child: const Text('Ouvrir les paramètres'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text('Annuler'),
+          ),
+        ],
+      ),
+    );
+  }
+
   // ─── Voice — tap to start, tap to stop ────────────────────────────────────
 
   Future<void> _toggleRecording() async {
@@ -566,6 +611,8 @@ class _ChatScreenState extends State<ChatScreen> {
   }
 
   Future<void> _startRecording() async {
+    // Android فقط: عند "الرفض النهائي" للميكروفون اعرض نافذة الإعدادات
+    if (!await _ensureAndroidPermission(Permission.microphone)) return;
     final hasPermission = await _recorder.hasPermission();
     if (!hasPermission) return;
     final dir = await getTemporaryDirectory();
