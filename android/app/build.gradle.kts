@@ -30,7 +30,7 @@ android {
 
     defaultConfig {
         applicationId = "com.lebesty.lebesty"
-        minSdk = 23
+        minSdk = 24
         targetSdk = 36
         versionCode = flutter.versionCode
         versionName = flutter.versionName
